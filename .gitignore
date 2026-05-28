@@ -24,6 +24,9 @@
 .DS_Store
 *.pem
 
+# shared quiz file store (local / single-node deploys)
+/.data/
+
 # debug
 npm-debug.log*
 yarn-debug.log*

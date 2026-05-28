@@ -1,38 +1,96 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
-import { MessageSquare, Send, Loader2, Lightbulb } from "lucide-react";
+import { useState, useRef, useEffect, useCallback } from "react";
+import {
+  MessageSquare,
+  Send,
+  Loader2,
+  Sparkles,
+  FileText,
+  Zap,
+  Compass,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { MarkdownRenderer } from "./MarkdownRenderer";
+import { cn } from "@/lib/utils";
 
 interface Message {
   role: "user" | "assistant";
   content: string;
 }
 
-const SUGGESTED_QUESTIONS = [
-  "What are the most important concepts I should focus on?",
-  "Explain the main theory from these slides in simple terms",
-  "What topics are most likely to be on the exam?",
-  "What are the key differences between the concepts discussed?",
-  "Can you give me a real-world example of the main concept?",
-];
+type SuggestionTab = "summary" | "quick" | "explore";
 
-export function ChatView({ slideText }: { slideText: string }) {
-  const [messages, setMessages] = useState<Message[]>([]);
+const SUGGESTED_BY_TAB: Record<SuggestionTab, { label: string; icon: typeof FileText; prompts: string[] }> = {
+  summary: {
+    label: "Summary",
+    icon: FileText,
+    prompts: [
+      "Give me a tight overview of this deck in one short read.",
+      "What are the main themes, and how do sections connect?",
+      "If I only have 20 minutes, what should I skim vs. study deeply?",
+      "Summarize each major section in one sentence with page hints.",
+    ],
+  },
+  quick: {
+    label: "Quick study",
+    icon: Zap,
+    prompts: [
+      "List the highest-yield definitions I should memorize verbatim.",
+      "Give me 10 rapid-fire facts I can drill before the exam.",
+      "What short-answer prompts are most likely from this material?",
+      "Build a 5-minute cram checklist from the hardest pages.",
+    ],
+  },
+  explore: {
+    label: "Explore",
+    icon: Compass,
+    prompts: [
+      "Explain the hardest idea in these slides in plain language.",
+      "What subtle distinctions or comparisons are easy to confuse?",
+      "What isn't spelled out but a good student should infer?",
+      "Propose one practice exam question and work through the answer.",
+    ],
+  },
+};
+
+interface Props {
+  slideText: string;
+  studyIndex: string;
+  messages: Message[];
+  setMessages: (v: Message[]) => void;
+}
+
+export function ChatView({ slideText, studyIndex, messages, setMessages }: Props) {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const [suggestionTab, setSuggestionTab] = useState<SuggestionTab>("summary");
+  const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
+  const syncTextareaHeight = useCallback(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const max = 120;
+    el.style.height = `${Math.min(el.scrollHeight, max)}px`;
+  }, []);
+
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    syncTextareaHeight();
+  }, [input, syncTextareaHeight]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  const sendMessage = async (content: string) => {
+  const send = async (content: string) => {
     if (!content.trim() || loading) return;
-
     const userMsg: Message = { role: "user", content: content.trim() };
-    const newMessages = [...messages, userMsg];
-    setMessages(newMessages);
+    const updated = [...messages, userMsg];
+    setMessages(updated);
     setInput("");
     setLoading(true);
 
@@ -40,14 +98,18 @@ export function ChatView({ slideText }: { slideText: string }) {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: slideText, messages: newMessages }),
+        body: JSON.stringify({
+          text: slideText,
+          studyIndex: studyIndex.trim(),
+          messages: updated,
+        }),
       });
       if (!res.ok) throw new Error("Chat failed");
       const data = await res.json();
-      setMessages([...newMessages, { role: "assistant", content: data.reply }]);
+      setMessages([...updated, { role: "assistant", content: data.reply }]);
     } catch {
       setMessages([
-        ...newMessages,
+        ...updated,
         {
           role: "assistant",
           content: "Sorry, I had trouble responding. Please try again.",
@@ -62,122 +124,139 @@ export function ChatView({ slideText }: { slideText: string }) {
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      sendMessage(input);
+      send(input);
     }
   };
 
+  const tabEntries = Object.entries(SUGGESTED_BY_TAB) as [
+    SuggestionTab,
+    (typeof SUGGESTED_BY_TAB)["summary"],
+  ][];
+
   return (
-    <div className="max-w-4xl mx-auto flex flex-col h-full" style={{ minHeight: "calc(100vh - 180px)" }}>
-      <div className="flex items-center gap-2 mb-4 shrink-0">
-        <MessageSquare className="w-5 h-5 text-blue-600" />
-        <h2 className="text-xl font-semibold">Ask About Your Slides</h2>
+    <div className="flex flex-col flex-1 min-h-0">
+      <div className="flex flex-col gap-1 mb-3 shrink-0 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-2">
+          <MessageSquare className="w-5 h-5 text-primary" />
+          <div>
+            <h2 className="text-lg font-semibold leading-tight">Slide tutor</h2>
+            <p className="text-xs text-muted-foreground">
+              Full deck context{studyIndex.trim() ? " + study index" : ""} — ask anything.
+            </p>
+          </div>
+        </div>
+        {studyIndex.trim() ? (
+          <div className="flex items-center gap-1.5 rounded-full border border-primary/20 bg-primary/5 px-2.5 py-1 text-[11px] font-medium text-primary">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            Indexed for chat
+          </div>
+        ) : null}
       </div>
 
-      {/* Messages */}
-      <div className="flex-1 overflow-y-auto custom-scrollbar space-y-4 mb-4">
-        {messages.length === 0 && (
-          <div className="py-8">
-            <div className="flex items-center gap-2 mb-4 text-zinc-500">
-              <Lightbulb className="w-4 h-4" />
-              <span className="text-sm font-medium">Try asking:</span>
-            </div>
-            <div className="grid gap-2">
-              {SUGGESTED_QUESTIONS.map((q) => (
-                <button
-                  key={q}
-                  onClick={() => sendMessage(q)}
-                  className="text-left p-3 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:border-blue-300 dark:hover:border-blue-600 transition-colors text-sm"
-                >
-                  {q}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
+      <ScrollArea className="flex-1 min-h-0 mb-3 overflow-hidden">
+        <div className="space-y-3 pr-4">
+          {messages.length === 0 && (
+            <div className="py-2">
+              <p className="text-sm text-muted-foreground mb-3">
+                Tap a starter below — grouped by how you want to study.
+              </p>
 
-        {messages.map((msg, i) => (
-          <div
-            key={i}
-            className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
-          >
+              <div className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-muted/60 border mb-3">
+                {tabEntries.map(([id, { label, icon: Icon }]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setSuggestionTab(id)}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all",
+                      suggestionTab === id
+                        ? "bg-background text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    <Icon className="w-3.5 h-3.5 opacity-80" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid gap-2 sm:grid-cols-2">
+                {SUGGESTED_BY_TAB[suggestionTab].prompts.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => send(q)}
+                    className="text-left p-3 rounded-xl border bg-card/80 hover:bg-accent hover:border-primary/25 transition-colors text-sm leading-snug"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {messages.map((msg, i) => (
             <div
-              className={`max-w-[80%] rounded-2xl px-4 py-3 ${
-                msg.role === "user"
-                  ? "bg-blue-600 text-white"
-                  : "bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700"
-              }`}
+              key={i}
+              className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
             >
-              <div className="prose text-sm whitespace-pre-wrap">
+              <div
+                className={`max-w-[80%] rounded-2xl px-4 py-3 text-sm ${
+                  msg.role === "user"
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-card border"
+                }`}
+              >
                 {msg.role === "assistant" ? (
-                  <FormattedMessage content={msg.content} />
+                  <MarkdownRenderer content={msg.content} />
                 ) : (
-                  msg.content
+                  <p className="whitespace-pre-wrap">{msg.content}</p>
                 )}
               </div>
             </div>
-          </div>
-        ))}
+          ))}
 
-        {loading && (
-          <div className="flex justify-start">
-            <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-2xl px-4 py-3">
-              <Loader2 className="w-5 h-5 animate-spin text-blue-500" />
+          {loading && (
+            <div className="flex justify-start">
+              <div className="bg-card border rounded-2xl px-4 py-3 flex items-center gap-3">
+                <span className="relative flex h-8 w-8 shrink-0">
+                  <span className="absolute inset-0 rounded-full bg-primary/20 animate-ping" />
+                  <span className="relative flex h-8 w-8 items-center justify-center rounded-full bg-primary/10">
+                    <Loader2 className="w-4 h-4 animate-spin text-primary" />
+                  </span>
+                </span>
+                <span className="text-xs text-muted-foreground">Thinking with your slides…</span>
+              </div>
             </div>
-          </div>
-        )}
-        <div ref={messagesEndRef} />
-      </div>
+          )}
+          <div ref={endRef} />
+        </div>
+      </ScrollArea>
 
-      {/* Input */}
-      <div className="shrink-0 bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-700 p-2 flex items-end gap-2">
-        <textarea
-          ref={inputRef}
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder="Ask a question about your slides..."
-          rows={1}
-          className="flex-1 resize-none bg-transparent px-3 py-2 text-sm outline-none placeholder:text-zinc-400"
-          style={{ maxHeight: "120px" }}
-        />
-        <button
-          onClick={() => sendMessage(input)}
-          disabled={!input.trim() || loading}
-          className="p-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 disabled:hover:bg-blue-600 transition-colors shrink-0"
-        >
-          <Send className="w-4 h-4" />
-        </button>
-      </div>
+      <Card className="p-2 py-2 shrink-0 border-primary/10 shadow-sm gap-0">
+        <div className="flex w-full min-w-0 flex-row items-end gap-2">
+          <textarea
+            ref={inputRef}
+            value={input}
+            onChange={(e) => {
+              setInput(e.target.value);
+              requestAnimationFrame(() => syncTextareaHeight());
+            }}
+            onKeyDown={handleKeyDown}
+            placeholder="Ask anything about your uploaded slides…"
+            rows={1}
+            className="min-h-11 min-w-0 max-h-[120px] flex-1 resize-none bg-transparent px-3 py-2.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground"
+          />
+          <Button
+            onClick={() => send(input)}
+            disabled={!input.trim() || loading}
+            size="icon"
+            className="shrink-0"
+          >
+            <Send className="w-4 h-4" />
+          </Button>
+        </div>
+      </Card>
     </div>
-  );
-}
-
-function FormattedMessage({ content }: { content: string }) {
-  const parts = content.split("\n");
-  return (
-    <>
-      {parts.map((line, i) => {
-        if (line.startsWith("**") && line.endsWith("**")) {
-          return (
-            <p key={i}>
-              <strong>{line.slice(2, -2)}</strong>
-            </p>
-          );
-        }
-        if (line.startsWith("- ")) {
-          return (
-            <p key={i} className="pl-3">
-              • {line.slice(2)}
-            </p>
-          );
-        }
-        if (line.trim() === "") return <br key={i} />;
-        return <p key={i} dangerouslySetInnerHTML={{
-          __html: line
-            .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-            .replace(/`(.+?)`/g, "<code>$1</code>")
-        }} />;
-      })}
-    </>
   );
 }
