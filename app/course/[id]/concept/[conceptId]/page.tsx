@@ -32,6 +32,10 @@ export async function generateMetadata({ params }: Props) {
 
 export default async function ConceptPage({ params }: Props) {
   const { id, conceptId } = await params;
+  // Sync the instance's /tmp DB from Blob before reading — the body renders
+  // concurrently with generateMetadata, so a cold instance would otherwise
+  // 404 on records that exist.
+  await syncDbFromBlob();
   const course = getCourse(id);
   const concept = getConcept(conceptId);
   if (!course || !concept || concept.courseId !== id) notFound();

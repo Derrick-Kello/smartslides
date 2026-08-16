@@ -11,7 +11,10 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Your courses" };
 
-export default function LibraryPage() {
+export default async function LibraryPage() {
+  // Bring the instance's /tmp DB up to date with Blob before reading, or a
+  // cold instance shows an empty library.
+  await syncDbFromBlob();
   const courses = listCourses();
 
   return (

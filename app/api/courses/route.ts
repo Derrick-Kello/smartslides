@@ -1,6 +1,6 @@
-import { after, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { createCourse, listCourses } from "@/lib/repo/courses";
-import { persistNow, syncDbFromBlob } from "@/lib/blob-store";
+import { persistNowForce, syncDbFromBlob } from "@/lib/blob-store";
 
 export const runtime = "nodejs";
 
@@ -30,6 +30,10 @@ export async function POST(request: Request) {
     examDate: body?.examDate ?? null,
   });
 
-  after(() => persistNow());
+  // Upload the DB before responding: the client navigates to the new course
+  // immediately, and a request that lands on another serverless instance will
+  // 404 until this write reaches Blob. Fire-and-forget via after() is too
+  // late — it races the navigation.
+  await persistNowForce();
   return NextResponse.json({ course }, { status: 201 });
 }

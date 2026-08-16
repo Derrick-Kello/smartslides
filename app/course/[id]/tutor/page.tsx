@@ -16,6 +16,9 @@ type Props = { params: Promise<{ id: string }> };
 
 export default async function TutorPage({ params }: Props) {
   const { id } = await params;
+  // Sync the instance's /tmp DB from Blob before reading, or a cold instance
+  // 404s on courses that exist.
+  await syncDbFromBlob();
   const course = getCourse(id);
   if (!course) notFound();
 

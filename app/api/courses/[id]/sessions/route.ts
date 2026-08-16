@@ -1,6 +1,6 @@
-import { after, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { startSession } from "@/lib/service/session";
-import { persistNow, syncDbFromBlob } from "@/lib/blob-store";
+import { persistNowForce, syncDbFromBlob } from "@/lib/blob-store";
 import type { SessionMode } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -27,6 +27,9 @@ export async function POST(request: Request, { params }: Params) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
 
-  after(() => persistNow());
+  // Upload the DB before responding: the client navigates to the study page
+  // immediately, and a request landing on another serverless instance would
+  // 404 on the session until this write reaches Blob.
+  await persistNowForce();
   return NextResponse.json(result, { status: 201 });
 }

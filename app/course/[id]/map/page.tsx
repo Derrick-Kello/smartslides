@@ -13,6 +13,9 @@ type Props = { params: Promise<{ id: string }> };
 
 export default async function CourseMapPage({ params }: Props) {
   const { id } = await params;
+  // Bring the instance's /tmp DB up to date with Blob before reading, or a
+  // cold instance 404s on courses that exist.
+  await syncDbFromBlob();
   const state = getCourseState(id);
   if (!state) notFound();
 

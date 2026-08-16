@@ -30,6 +30,11 @@ export async function generateMetadata({ params }: Props) {
 
 export default async function CourseDashboard({ params }: Props) {
   const { id } = await params;
+  // The serverless instance's local /tmp DB may be stale or empty (it is
+  // seeded from Vercel Blob). Sync before reading, or a fresh instance serves
+  // a 404 for a course that exists. generateMetadata alone is not enough — it
+  // resolves concurrently with this body.
+  await syncDbFromBlob();
   const state = getCourseState(id);
   if (!state) notFound();
 
