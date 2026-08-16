@@ -42,3 +42,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Freebuff app state (contains the agent conversation database, must never be scanned)
+/.freebuff/
