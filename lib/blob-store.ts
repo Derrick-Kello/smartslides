@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { head, put } from "@vercel/blob";
+import { get, head, put } from "@vercel/blob";
 import { DATA_ROOT } from "@/lib/db";
 
 /**
@@ -39,6 +39,27 @@ async function downloadDb(buffer: Buffer): Promise<void> {
   closeDb();
   fs.mkdirSync(DATA_ROOT, { recursive: true });
   fs.writeFileSync(path.join(DATA_ROOT, "smartslides.db"), buffer);
+}
+
+/**
+ * Fetch the current DB bytes through the SDK.
+ *
+ * Do not use a raw `fetch(existing.url)`: for private blobs the URL returned by
+ * head() is unsigned, so an unauthenticated fetch gets a 403 and the sync
+ * silently bails — every instance then serves an empty DB and created records
+ * 404. get() signs the request with the same credentials put()/head() use.
+ */
+async function fetchDbBytes(): Promise<Buffer | null> {
+  const result = await get(DB_BLOB_PATH, { access: "private" });
+  if (!result || result.statusCode !== 200) return null;
+  const chunks: Uint8Array[] = [];
+  const reader = result.stream.getReader();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value as Uint8Array);
+  }
+  return Buffer.concat(chunks);
 }
 
 /**
@@ -90,9 +111,8 @@ export async function syncDbFromBlob(): Promise<void> {
       return;
     }
 
-    const response = await fetch(existing.url);
-    if (!response.ok) return;
-    const buffer = Buffer.from(await response.arrayBuffer());
+    const buffer = await fetchDbBytes();
+    if (!buffer) return;
     await downloadDb(buffer);
     console.log(
       `[blob] synced db (${(buffer.length / 1024).toFixed(0)} KiB, remote ${new Date(remoteTime).toISOString()})`
@@ -117,10 +137,9 @@ export async function restoreDb(): Promise<void> {
     }
     if (!existing) return;
 
-    const response = await fetch(existing.url);
-    if (!response.ok) return;
+    const buffer = await fetchDbBytes();
+    if (!buffer) return;
 
-    const buffer = Buffer.from(await response.arrayBuffer());
     await downloadDb(buffer);
     console.log(
       `[blob] restored db (${(buffer.length / 1024).toFixed(0)} KiB) from Blob`
