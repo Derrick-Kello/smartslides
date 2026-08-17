@@ -10,7 +10,7 @@ import {
 } from "@/lib/repo/materials";
 import { extractPdf, type PageText } from "@/lib/pipeline/extract";
 import { runIngestion } from "@/lib/pipeline/ingest";
-import { persistNow, syncDbFromBlob } from "@/lib/blob-store";
+import { persistNowForce, syncDbFromBlob } from "@/lib/blob-store";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -62,7 +62,9 @@ export async function POST(_request: Request, { params }: Params) {
   }
 
   setMaterialStatus(material.id, "extracting", 0.1);
-  after(() => persistNow());
+  // Same as the upload route: the row must be in Blob before the client starts
+  // polling from whatever instance answers.
+  await persistNowForce();
 
   // Fire-and-forget via after(), same as the original upload. The client polls.
   after(() => {

@@ -21,7 +21,14 @@ type Params = { params: Promise<{ id: string }> };
 export async function POST(request: Request, { params }: Params) {
   await syncDbFromBlob();
   const { id: sessionId } = await params;
-  const session = getSession(sessionId);
+  let session = getSession(sessionId);
+  if (!session) {
+    // The session may have been created on another instance moments ago and
+    // the first sync skipped it inside the clock-skew window — force a fresh
+    // download before giving up.
+    await syncDbFromBlob({ force: true });
+    session = getSession(sessionId);
+  }
   if (!session) {
     return NextResponse.json({ error: "Session not found" }, { status: 404 });
   }

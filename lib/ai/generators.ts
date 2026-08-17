@@ -697,7 +697,9 @@ Rules:
       maxAttempts: 1,
       prompt,
     });
-    const resources = normaliseResources(result.resources ?? []);
+    const resources = await validateResources(
+      normaliseResources(result.resources ?? [])
+    );
     if (resources.length > 0) return { resources, source: "web" };
   } catch {
     /* fall through to knowledge mode */
@@ -713,12 +715,14 @@ Rules:
   });
 
   return {
-    resources: normaliseResources(result.resources ?? []),
+    resources: await validateResources(
+      normaliseResources(result.resources ?? [])
+    ),
     source: "knowledge",
   };
 }
 
-/** Only real, watchable YouTube links survive; everything else is dropped. */
+/** Only well-formed YouTube links survive the shape check; see validateResources. */
 function normaliseResources(raw: RawResource[]): GeneratedResource[] {
   const seen = new Set<string>();
   const out: GeneratedResource[] = [];
@@ -745,6 +749,109 @@ function normaliseResources(raw: RawResource[]): GeneratedResource[] {
   }
 
   return out;
+}
+
+/**
+ * Model-generated URLs are frequently invented, so every candidate is checked
+ * against YouTube before it is saved:
+ *   - videos and playlists via the key-free oEmbed endpoint (200 = exists);
+ *   - channels via the page status (200 = exists).
+ * Anything unverifiable is dropped, and for videos the model's invented title
+ * and creator are replaced with the real ones from the oEmbed response.
+ */
+async function validateResources(
+  resources: GeneratedResource[]
+): Promise<GeneratedResource[]> {
+  const checked = await Promise.all(resources.map(validateResource));
+  return checked.filter(
+    (r): r is GeneratedResource => r !== null
+  );
+}
+
+function classifyYoutubeUrl(
+  raw: string
+): { kind: "video" | "playlist" | "channel"; id: string } | null {
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.replace(/^(www|m)\./, "");
+    if (host === "youtu.be") {
+      const id = u.pathname.split("/").filter(Boolean)[0];
+      return id ? { kind: "video", id } : null;
+    }
+    if (host !== "youtube.com" && host !== "youtube-nocookie.com") return null;
+    if (u.pathname === "/watch") {
+      const v = u.searchParams.get("v");
+      if (v) return { kind: "video", id: v };
+      const list = u.searchParams.get("list");
+      return list ? { kind: "playlist", id: list } : null;
+    }
+    if (u.pathname.startsWith("/shorts/") || u.pathname.startsWith("/embed/")) {
+      const id = u.pathname.split("/")[2];
+      return id ? { kind: "video", id } : null;
+    }
+    if (u.pathname.startsWith("/playlist")) {
+      const list = u.searchParams.get("list");
+      return list ? { kind: "playlist", id: list } : null;
+    }
+    if (u.pathname.startsWith("/channel/")) {
+      const id = u.pathname.split("/")[2];
+      return id ? { kind: "channel", id } : null;
+    }
+    if (u.pathname.startsWith("/@")) {
+      const handle = u.pathname.slice(2);
+      return handle ? { kind: "channel", id: handle } : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function validateResource(
+  r: GeneratedResource
+): Promise<GeneratedResource | null> {
+  const classified = classifyYoutubeUrl(r.url);
+  if (!classified) return null;
+
+  try {
+    if (classified.kind === "channel") {
+      const res = await fetch(r.url, {
+        headers: { "user-agent": "Mozilla/5.0 (compatible; SmartSlides/1.0)" },
+        redirect: "follow",
+        signal: AbortSignal.timeout(10_000),
+      });
+      return res.ok ? r : null;
+    }
+
+    // Check the canonical watch/playlist URL — oEmbed rejects /embed/ and
+    // sometimes short links, even when the target video is real.
+    const checkUrl =
+      classified.kind === "video"
+        ? `https://www.youtube.com/watch?v=${classified.id}`
+        : `https://www.youtube.com/playlist?list=${classified.id}`;
+    const oembed = await fetch(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(
+        checkUrl
+      )}&format=json`,
+      { signal: AbortSignal.timeout(10_000) }
+    );
+    if (!oembed.ok) return null;
+
+    if (classified.kind === "video") {
+      const meta = (await oembed.json()) as {
+        title?: string;
+        author_name?: string;
+      };
+      return {
+        ...r,
+        title: meta.title?.trim() || r.title,
+        creator: meta.author_name?.trim() || r.creator,
+      };
+    }
+    return r;
+  } catch {
+    return null;
+  }
 }
 
 function clamp(value: number, min: number, max: number): number {

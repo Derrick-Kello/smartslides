@@ -94,6 +94,7 @@ export function SessionPlayer({
   const [text, setText] = useState("");
   const [confidence, setConfidence] = useState(0.5);
   const [submitting, setSubmitting] = useState(false);
+  const [advancing, setAdvancing] = useState(false);
   const [result, setResult] = useState<AnswerResult | null>(null);
   const [sessionXp, setSessionXp] = useState(0);
 
@@ -165,15 +166,55 @@ export function SessionPlayer({
     }
   }
 
+  const advancingRef = useRef(false);
+
   async function advance() {
-    await fetch(`/api/sessions/${sessionId}/advance`, { method: "POST" });
-    await loadStep();
+    // Guard against double-clicks: two rapid POSTs would skip the next step.
+    if (advancingRef.current) return;
+    advancingRef.current = true;
+    setAdvancing(true);
+    setError(null);
+    try {
+      const response = await fetch(`/api/sessions/${sessionId}/advance`, {
+        method: "POST",
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error ?? "Could not advance the session");
+      }
+      await loadStep();
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : "Could not advance the session"
+      );
+    } finally {
+      advancingRef.current = false;
+      setAdvancing(false);
+    }
   }
 
   async function finish() {
-    await fetch(`/api/sessions/${sessionId}/advance`, { method: "DELETE" });
-    router.push(`/course/${courseId}`);
-    router.refresh();
+    if (advancingRef.current) return;
+    advancingRef.current = true;
+    setAdvancing(true);
+    try {
+      const response = await fetch(`/api/sessions/${sessionId}/advance`, {
+        method: "DELETE",
+      });
+      if (!response.ok) {
+        // The session is gone or finished — treat the exit as best-effort.
+        const data = await response.json().catch(() => ({}));
+        if (response.status !== 404) {
+          setError(data.error ?? "Could not end the session");
+          return;
+        }
+      }
+      router.push(`/course/${courseId}`);
+      router.refresh();
+    } finally {
+      advancingRef.current = false;
+      setAdvancing(false);
+    }
   }
 
   /* ------------------------------------------------------------- rendering */
@@ -276,6 +317,8 @@ export function SessionPlayer({
             explanation={step.explanation}
             prerequisites={step.prerequisites}
             onContinue={advance}
+            busy={advancing}
+            error={error}
           />
         ) : step.question ? (
           <div className="px-6 py-6">
@@ -521,10 +564,14 @@ function LearnStep({
   explanation,
   prerequisites,
   onContinue,
+  busy,
+  error,
 }: {
   explanation: Explanation;
   prerequisites: string[];
   onContinue: () => void;
+  busy?: boolean;
+  error?: string | null;
 }) {
   const layers = [
     { key: "beginner", title: "The idea", body: explanation.beginner },
@@ -595,10 +642,20 @@ function LearnStep({
         </p>
       )}
 
+      {error && (
+        <p role="alert" className="mt-4 text-sm text-destructive">
+          {error}
+        </p>
+      )}
+
       <div className="mt-6 border-t pt-5">
-        <Button size="lg" onClick={onContinue}>
+        <Button size="lg" onClick={onContinue} disabled={busy}>
+          {busy ? (
+            <Loader2 className="size-4 animate-spin" aria-hidden />
+          ) : (
+            <ArrowRight className="size-4" aria-hidden />
+          )}
           Practise this
-          <ArrowRight className="size-4" aria-hidden />
         </Button>
       </div>
     </div>

@@ -1,7 +1,7 @@
 import { after, NextResponse } from "next/server";
 import { getCourse } from "@/lib/repo/courses";
 import { createMaterial, listMaterials, setMaterialStatus } from "@/lib/repo/materials";
-import { persistNow, syncDbFromBlob } from "@/lib/blob-store";
+import { persistNowForce, syncDbFromBlob } from "@/lib/blob-store";
 import { extractPdf } from "@/lib/pipeline/extract";
 import { runIngestion } from "@/lib/pipeline/ingest";
 
@@ -84,12 +84,15 @@ export async function POST(request: Request, { params }: Params) {
 
   setMaterialStatus(material.id, "extracting", 0.1);
 
-  // Persist the material row immediately so a kill before ingestion finishes
-  // still leaves the upload visible (ingestion persists again when it ends).
-  after(() => persistNow());
+  // Upload the row before responding: the client navigates and polls
+  // immediately, and a request landing on another serverless instance would
+  // show no trace of the upload until this write reaches Blob. A debounced
+  // fire-and-forget persist is too slow here.
+  await persistNowForce();
 
   // Fire-and-forget via after(), the Vercel-safe way to run background work
-  // past the response. The client polls the status endpoint.
+  // past the response. The client polls the status endpoint; ingestion
+  // persists its own progress to Blob as it goes.
   after(() => {
     void runIngestion({
       materialId: material.id,

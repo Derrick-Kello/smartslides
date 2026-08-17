@@ -35,8 +35,15 @@ export default async function CourseDashboard({ params }: Props) {
   // a 404 for a course that exists. generateMetadata alone is not enough — it
   // resolves concurrently with this body.
   await syncDbFromBlob();
-  const state = getCourseState(id);
-  if (!state) notFound();
+  let state = getCourseState(id);
+  if (!state) {
+    // The course may have been created on another instance moments ago and
+    // the first sync skipped it inside the clock-skew window. Force a fresh
+    // download before giving up.
+    await syncDbFromBlob({ force: true });
+    state = getCourseState(id);
+    if (!state) notFound();
+  }
 
   const { course, nextAction, quest, plan } = state;
   const examDays = course.examDate ? daysUntil(course.examDate) : null;

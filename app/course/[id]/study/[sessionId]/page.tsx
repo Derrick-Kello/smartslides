@@ -14,9 +14,17 @@ export default async function StudySessionPage({ params }: Props) {
   // Sync the instance's /tmp DB from Blob before reading — a session created
   // on another instance is only visible after the sync, otherwise this 404s.
   await syncDbFromBlob();
-  const course = getCourse(id);
-  const session = getSession(sessionId);
-  if (!course || !session || session.courseId !== id) notFound();
+  let course = getCourse(id);
+  let session = getSession(sessionId);
+  if (!course || !session || session.courseId !== id) {
+    // The session may have been created on another instance moments ago and
+    // the first sync skipped it inside the clock-skew window. Force a fresh
+    // download before giving up.
+    await syncDbFromBlob({ force: true });
+    course = getCourse(id);
+    session = getSession(sessionId);
+    if (!course || !session || session.courseId !== id) notFound();
+  }
 
   return (
     <SessionPlayer

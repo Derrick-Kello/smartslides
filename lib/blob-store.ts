@@ -70,10 +70,14 @@ async function fetchDbBytes(): Promise<Buffer | null> {
  * uploadedAt newer than that mtime means another instance wrote meanwhile —
  * re-download. When the local copy is at least as new (this instance has
  * unsaved writes), leave it alone so local work is never clobbered.
+ *
+ * Pass `{ force: true }` to always download (used when a record a request is
+ * looking for turns out to be missing, since the skew allowance can briefly
+ * hide a write made on another instance).
  */
 let syncLogCounter = 0;
 
-export async function syncDbFromBlob(): Promise<void> {
+export async function syncDbFromBlob(options?: { force?: boolean }): Promise<void> {
   const file = path.join(DATA_ROOT, "smartslides.db");
   const localMtime = fs.existsSync(file) ? fs.statSync(file).mtimeMs : 0;
 
@@ -102,7 +106,7 @@ export async function syncDbFromBlob(): Promise<void> {
     }
 
     const remoteTime = existing.uploadedAt.getTime();
-    if (localMtime >= remoteTime - SYNC_SKEW_MS) {
+    if (!options?.force && localMtime >= remoteTime - SYNC_SKEW_MS) {
       if (syncLogCounter++ < 3) {
         console.log(
           `[blob] sync: local current (local ${new Date(localMtime).toISOString()} >= remote ${new Date(remoteTime).toISOString()})`

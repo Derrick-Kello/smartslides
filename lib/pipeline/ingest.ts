@@ -14,8 +14,8 @@ import {
 } from "@/lib/repo/concepts";
 import { insertQuestions, listQuestionsForConcept } from "@/lib/repo/questions";
 import { touchCourse } from "@/lib/repo/courses";
-import { persistNowForce } from "@/lib/blob-store";
-import type { Concept, Difficulty } from "@/lib/types";
+import { persistNow, persistNowForce } from "@/lib/blob-store";
+import type { Concept, Difficulty, MaterialStatus } from "@/lib/types";
 
 /**
  * The ingestion job.
@@ -42,6 +42,25 @@ const INITIAL_DIFFICULTIES: Difficulty[] = [1, 2, 3, 4];
  */
 const EAGER_QUESTION_CONCEPTS = 6;
 
+/**
+ * Advance the material row and push it to Blob.
+ *
+ * Without the push, mid-ingestion state lives only in this instance's /tmp
+ * until the final persist in `finally`. Serverless routing can then serve the
+ * student's next request (or poll) from an instance whose local DB is stale,
+ * making the upload appear to vanish. persistNow is debounced, so a long
+ * ingestion coalesces into one upload roughly every few seconds.
+ */
+async function reportProgress(
+  materialId: string,
+  status: MaterialStatus,
+  progress: number,
+  error?: string
+): Promise<void> {
+  setMaterialStatus(materialId, status, progress, error);
+  await persistNow();
+}
+
 export async function runIngestion(input: {
   materialId: string;
   courseId: string;
@@ -55,10 +74,10 @@ export async function runIngestion(input: {
 
   try {
     // Chunking
-    setMaterialStatus(materialId, "chunking", 0.15);
+    await reportProgress(materialId, "chunking", 0.15);
     const chunks = chunkDocument(pages);
     if (chunks.length === 0) {
-      setMaterialStatus(
+      await reportProgress(
         materialId,
         "failed",
         0,
@@ -72,7 +91,7 @@ export async function runIngestion(input: {
     for (let i = 0; i < chunks.length; i += 32) {
       const batch = chunks.slice(i, i + 32);
       vectors.push(...(await embed(batch.map((c) => c.text))));
-      setMaterialStatus(
+      await reportProgress(
         materialId,
         "chunking",
         0.15 + 0.15 * ((i + batch.length) / chunks.length)
@@ -92,7 +111,7 @@ export async function runIngestion(input: {
     );
 
     // Concepts
-    setMaterialStatus(materialId, "concepts", 0.35);
+    await reportProgress(materialId, "concepts", 0.35);
     const materialText = getMaterialText(materialId);
     const extracted = await extractConcepts(materialText, {
       courseName,
@@ -101,7 +120,7 @@ export async function runIngestion(input: {
     });
 
     if (extracted.length === 0) {
-      setMaterialStatus(
+      await reportProgress(
         materialId,
         "failed",
         0.35,
@@ -115,7 +134,7 @@ export async function runIngestion(input: {
 
     // Relationships across the whole course, not just this upload, so a second
     // document links into what is already there.
-    setMaterialStatus(materialId, "relationships", 0.55);
+    await reportProgress(materialId, "relationships", 0.55);
     const relations = await extractRelationships(
       allConcepts.map((c) => ({ name: c.name, oneLiner: c.oneLiner })),
       courseName
@@ -137,21 +156,21 @@ export async function runIngestion(input: {
     );
 
     // Questions for the concepts most likely to be studied first.
-    setMaterialStatus(materialId, "questions", 0.7);
+    await reportProgress(materialId, "questions", 0.7);
     const priority = [...allConcepts]
       .sort((a, b) => b.importance - a.importance)
       .slice(0, EAGER_QUESTION_CONCEPTS);
 
     for (let i = 0; i < priority.length; i++) {
       await ensureQuestions(priority[i], materialText, courseId);
-      setMaterialStatus(
+      await reportProgress(
         materialId,
         "questions",
         0.7 + 0.28 * ((i + 1) / priority.length)
       );
     }
 
-    setMaterialStatus(materialId, "completed", 1);
+    await reportProgress(materialId, "completed", 1);
     touchCourse(courseId);
   } catch (error) {
     console.error("Ingestion failed", error);
