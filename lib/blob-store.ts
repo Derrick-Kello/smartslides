@@ -34,6 +34,16 @@ export function blobEnabled(): boolean {
 /** Small clock-skew allowance when comparing remote upload time to local mtime. */
 const SYNC_SKEW_MS = 2_000;
 
+/**
+ * How long a freshly-synced instance skips the Blob round-trip entirely.
+ * Every request previously paid a head() network call even when the local DB
+ * was already current; on a warm instance that is pure latency with no value.
+ * The skew allowance above already tolerates ~2s of cross-instance staleness,
+ * and callers re-sync with { force: true } whenever a looked-up record is
+ * missing, so this cannot turn into a permanent stale view.
+ */
+const SYNC_THROTTLE_MS = 2_000;
+
 async function downloadDb(buffer: Buffer): Promise<void> {
   const { closeDb } = await import("@/lib/db");
   closeDb();
@@ -76,8 +86,13 @@ async function fetchDbBytes(): Promise<Buffer | null> {
  * hide a write made on another instance).
  */
 let syncLogCounter = 0;
+let lastSyncAt = 0;
 
 export async function syncDbFromBlob(options?: { force?: boolean }): Promise<void> {
+  const now = Date.now();
+  if (!options?.force && now - lastSyncAt < SYNC_THROTTLE_MS) return;
+  lastSyncAt = now;
+
   const file = path.join(DATA_ROOT, "smartslides.db");
   const localMtime = fs.existsSync(file) ? fs.statSync(file).mtimeMs : 0;
 

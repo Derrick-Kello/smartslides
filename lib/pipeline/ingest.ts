@@ -3,14 +3,20 @@ import {
   PROMPT_VERSIONS,
   extractConcepts,
   extractRelationships,
+  generateExplanation,
   generateQuestions,
 } from "@/lib/ai/generators";
 import { chunkDocument, type PageText } from "./extract";
 import { getMaterialText, insertChunks, setMaterialStatus } from "@/lib/repo/materials";
 import {
+  contrastsWith,
+  getExplanation,
   insertConcepts,
   insertRelationships,
   listConcepts,
+  listRelationships,
+  prerequisitesOf,
+  saveExplanation,
 } from "@/lib/repo/concepts";
 import { insertQuestions, listQuestionsForConcept } from "@/lib/repo/questions";
 import { touchCourse } from "@/lib/repo/courses";
@@ -36,11 +42,32 @@ export function isIngesting(materialId: string): boolean {
 const INITIAL_DIFFICULTIES: Difficulty[] = [1, 2, 3, 4];
 
 /**
- * How many concepts get questions during ingestion. The rest are generated the
- * first time a session actually needs them, which keeps a 45 page upload from
- * making dozens of model calls the learner may never use.
+ * How many model calls run in parallel during the pre-generation stage.
+ * Bounded so a large course stays inside the function's time budget instead of
+ * serialising one slow call per concept.
  */
-const EAGER_QUESTION_CONCEPTS = 6;
+const GENERATION_CONCURRENCY = 3;
+
+/** Run async work over a list with a bounded number of in-flight calls. */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  async function worker(): Promise<void> {
+    while (true) {
+      const i = next++;
+      if (i >= items.length) return;
+      results[i] = await fn(items[i]);
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, () => worker())
+  );
+  return results;
+}
 
 /**
  * Advance the material row and push it to Blob.
@@ -155,20 +182,55 @@ export async function runIngestion(input: {
         .filter((r) => r.sourceConceptId && r.targetConceptId)
     );
 
-    // Questions for the concepts most likely to be studied first.
+    // Pre-generate explanations and questions for every concept, so the first
+    // session never stalls mid-step on a model call. This is the expensive
+    // stage, so it runs with bounded concurrency and reports progress per
+    // concept; if the function's time budget runs out mid-way, the leftover
+    // concepts fall back to lazy generation in the session service and the
+    // rows already produced are durable because each one is persisted.
     await reportProgress(materialId, "questions", 0.7);
-    const priority = [...allConcepts]
-      .sort((a, b) => b.importance - a.importance)
-      .slice(0, EAGER_QUESTION_CONCEPTS);
+    const relationships = listRelationships(courseId);
+    const byId = new Map(allConcepts.map((c) => [c.id, c]));
+    const total = allConcepts.length;
+    let done = 0;
 
-    for (let i = 0; i < priority.length; i++) {
-      await ensureQuestions(priority[i], materialText, courseId);
-      await reportProgress(
-        materialId,
-        "questions",
-        0.7 + 0.28 * ((i + 1) / priority.length)
-      );
-    }
+    await mapWithConcurrency(
+      allConcepts,
+      GENERATION_CONCURRENCY,
+      async (concept) => {
+        try {
+          if (!getExplanation(concept.id)) {
+            const generated = await generateExplanation(
+              concept,
+              scopeToConcept(materialText, concept.name),
+              {
+                prerequisites: prerequisitesOf(
+                  concept.id,
+                  relationships,
+                  byId
+                ).map((c) => c.name),
+                contrasts: contrastsWith(
+                  concept.id,
+                  relationships,
+                  byId
+                ).map((c) => c.name),
+              }
+            );
+            saveExplanation(concept.id, generated);
+          }
+          await ensureQuestions(concept, materialText, courseId);
+        } catch (error) {
+          // One bad concept must not sink the rest of the course.
+          console.error(`Pre-generation failed for ${concept.name}`, error);
+        }
+        done++;
+        await reportProgress(
+          materialId,
+          "questions",
+          0.7 + 0.28 * (done / total)
+        );
+      }
+    );
 
     await reportProgress(materialId, "completed", 1);
     touchCourse(courseId);
