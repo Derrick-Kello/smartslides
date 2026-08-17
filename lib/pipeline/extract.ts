@@ -12,6 +12,36 @@ import { PDFParse } from "pdf-parse";
  * boundaries win over hitting an exact size.
  */
 
+/**
+ * pdfjs runs a "fake worker" on the main thread, loaded with a runtime
+ * `import()` of pdf.worker.mjs relative to pdf.mjs. That computed path is
+ * invisible to Vercel's file tracing, so the worker file is missing from the
+ * deployed lambda and every upload failed with:
+ *
+ *   Setting up fake worker failed: Cannot find module
+ *   '.../pdfjs-dist/legacy/build/pdf.worker.mjs'
+ *
+ * Importing the worker from our own code (a static specifier Turbopack
+ * bundles into the server output) and registering it as
+ * `globalThis.pdfjsWorker` makes pdfjs's fake-worker setup skip its own
+ * dynamic import entirely.
+ */
+type PdfjsWorkerModule = { WorkerMessageHandler?: unknown };
+let workerPromise: Promise<void> | null = null;
+
+function ensureFakeWorker(): Promise<void> {
+  const g = globalThis as unknown as { pdfjsWorker?: PdfjsWorkerModule };
+  if (g.pdfjsWorker?.WorkerMessageHandler) return Promise.resolve();
+  workerPromise ??= import("pdfjs-dist/legacy/build/pdf.worker.mjs").then(
+    (module) => {
+      (
+        globalThis as unknown as { pdfjsWorker?: PdfjsWorkerModule }
+      ).pdfjsWorker = module as PdfjsWorkerModule;
+    }
+  );
+  return workerPromise;
+}
+
 export type PageText = { page: number; text: string };
 
 export type ExtractedDocument = {
@@ -21,6 +51,7 @@ export type ExtractedDocument = {
 };
 
 export async function extractPdf(buffer: Buffer): Promise<ExtractedDocument> {
+  await ensureFakeWorker();
   const parser = new PDFParse({ data: new Uint8Array(buffer) });
   try {
     const result = await parser.getText();
